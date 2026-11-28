@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>The Silver Trail VR</title>
+<style>
+  :root { --ink:#eef2f7; --glass:rgba(12,18,32,.78); --silver:#c9d3df; --accent:#ffb347; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html, body { margin:0; height:100%; overflow:hidden; background:#0b1220; color:var(--ink);
+    font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  canvas { display:block; touch-action:none; }
+  .card { position:fixed; background:var(--glass); backdrop-filter:blur(6px); border:1px solid rgba(201,211,223,.25);
+    border-radius:14px; padding:14px 16px; }
+  #hud { top:12px; left:12px; max-width:340px; }
+  #hud h1 { margin:0 0 4px; font-size:18px; color:var(--silver); letter-spacing:.02em; }
+  #status { margin:0 0 8px; color:var(--accent); font-weight:600; }
+  #hud details summary { cursor:pointer; min-height:32px; }
+  #hud ul { margin:6px 0 0; padding-left:18px; font-size:14px; }
+  #credits { bottom:8px; left:8px; padding:4px 10px; font-size:12px; border-radius:8px; max-width:70vw; }
+  #gate { inset:0; display:grid; place-items:center; background:rgba(5,9,18,.92); z-index:10; border-radius:0; border:0; }
+  #gate form { width:min(440px, 92vw); background:#121b2e; border:1px solid rgba(201,211,223,.25); border-radius:16px; padding:22px; }
+  #gate h2 { margin:0 0 6px; font-size:26px; color:var(--silver); }
+  #gate p { margin:0 0 14px; font-size:15px; }
+  #gate input { width:100%; font-size:16px; padding:12px; border-radius:10px; border:1px solid #3a4a66; background:#0b1220; color:var(--ink); }
+  #gate button { margin-top:12px; width:100%; min-height:44px; font-size:16px; font-weight:700; border:0; border-radius:10px;
+    background:var(--accent); color:#1a1205; cursor:pointer; }
+  #gate a { color:var(--accent); }
+  button:focus-visible, input:focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+</style>
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "three/examples/jsm/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/",
+    "3d-tiles-renderer": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.js",
+    "3d-tiles-renderer/core": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.core.js",
+    "3d-tiles-renderer/core/plugins": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.core-plugins.js",
+    "3d-tiles-renderer/three": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.three.js",
+    "3d-tiles-renderer/three/plugins": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.three-plugins.js",
+    "3d-tiles-renderer/plugins": "https://cdn.jsdelivr.net/npm/3d-tiles-renderer@0.5.0/build/index.plugins.js"
+  }
+}
+</script>
+</head>
+<body>
+
+<div id="gate" class="card">
+  <form id="gateForm">
+    <h2>The Silver Trail</h2>
+    <p>Mission 1 starts at the Alma Mater, Champaign-Urbana. Paste your Cesium ion access token to stream the real-world 3D city.</p>
+    <label for="token" style="font-size:14px">Cesium ion token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="eyJhbGciOi..." required>
+    <button type="submit">Start mission</button>
+    <button type="button" id="practice" style="background:#c9d3df">Practice mode (no map)</button>
+    <p style="margin-top:12px;font-size:13px">Your ion account needs the "Google Photorealistic 3D Tiles" asset added from the Asset Depot. The token is saved only in this browser.</p>
+  </form>
+</div>
+
+<div id="hud" class="card" hidden>
+  <h1>The Silver Trail · Mission 1</h1>
+  <p id="status">Loading Champaign…</p>
+  <details>
+    <summary>Controls</summary>
+    <ul>
+      <li><b>Quest:</b> trigger at the ground = teleport · trigger at a glowing object = use it</li>
+      <li><b>Quest:</b> left stick = walk · right stick = snap turn</li>
+      <li><b>Chromebook/PC:</b> drag = look · WASD = walk · click ground = move there · click objects = use</li>
+    </ul>
+  </details>
+</div>
+
+<div id="credits" class="card" hidden></div>
+
+<script type="module">
+import * as THREE from 'three';
+import { VRButton } from 'three/addons/webxr/VRButton.js';
+import { XRControllerModelFactory } from 'three/addons/webxr/XRControllerModelFactory.js';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
+import { TilesRenderer } from '3d-tiles-renderer/three';
+import {
+  CesiumIonAuthPlugin, GLTFExtensionsPlugin, ReorientationPlugin, TileCompressionPlugin, TilesFadePlugin
+} from '3d-tiles-renderer/three/plugins';
+
+// ---------- Mission config (edit these to move the start point) ----------
+const START = { name: 'Alma Mater', lat: 40.10932, lon: -88.22826, height: 195 }; // height = metres above ellipsoid (rough)
+const ION_ASSET = '2275207';             // Google Photorealistic 3D Tiles on Cesium ion
+const SPAWN = new THREE.Vector3(0, 0, 6); // where the player stands, metres from the statue
+const DEG = Math.PI / 180;
+
+// ---------- DOM ----------
+const $ = id => document.getElementById(id);
+const statusEl = $('status');
+const setStatus = t => { statusEl.textContent = t; };
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch {} }
+};
+
+// ---------- Three.js basics ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.xr.enabled = true;
+renderer.xr.setReferenceSpaceType('local-floor');
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9cc4e8);
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 2));
+const sun = new THREE.DirectionalLight(0xffffff, 1.5); sun.position.set(5, 10, 3); scene.add(sun);
+
+const camera = new THREE.PerspectiveCamera(70, innerWidth / innerHeight, 0.05, 30000);
+camera.rotation.order = 'YXZ';
+camera.position.set(0, 1.6, 0);          // desktop eye height (ignored in VR)
+const rig = new THREE.Group();            // the player: camera + controllers ride on this
+rig.position.copy(SPAWN);
+rig.add(camera);
+scene.add(rig);
+
+const world = new THREE.Group();          // mission objects, lifted to ground level once tiles load
+scene.add(world);
+
+// ---------- Canvas panels (text in 3D) ----------
+function makePanel(wm, hm, px = 1024) {
+  const c = document.createElement('canvas');
+  c.width = px; c.height = Math.round(px * hm / wm);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace;
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(wm, hm),
+    new THREE.MeshBasicMaterial({ map: tex, transparent: true, side: THREE.DoubleSide }));
+  mesh.userData.draw = fn => { const g = c.getContext('2d'); g.clearRect(0, 0, c.width, c.height); fn(g, c.width, c.height); tex.needsUpdate = true; };
+  return mesh;
+}
+function roundRect(g, x, y, w, h, r, fill, stroke) {
+  g.beginPath(); g.roundRect(x, y, w, h, r);
+  if (fill) { g.fillStyle = fill; g.fill(); }
+  if (stroke) { g.strokeStyle = stroke; g.lineWidth = 6; g.stroke(); }
+}
+function wrapText(g, text, x, y, maxW, lh) {
+  const words = text.split(' '); let line = '';
+  for (const w of words) {
+    const test = line ? line + ' ' + w : w;
+    if (g.measureText(test).width > maxW && line) { g.fillText(line, x, y); line = w; y += lh; }
+    else line = test;
+  }
+  if (line) g.fillText(line, x, y);
+}
+
+// ---------- Mission 1: the silver clue ----------
+const interactables = [];
+const orb = new THREE.Mesh(new THREE.IcosahedronGeometry(0.18, 1),
+  new THREE.MeshStandardMaterial({ color: 0xdfe6ee, emissive: 0x8899aa, emissiveIntensity: 0.8, metalness: 0.9, roughness: 0.2, flatShading: true }));
+orb.position.set(1.2, 1.3, 3.4);
+orb.userData.action = 'orb';
+world.add(orb); interactables.push(orb);
+
+const halo = new THREE.Mesh(new THREE.RingGeometry(0.26, 0.3, 40),
+  new THREE.MeshBasicMaterial({ color: 0xffb347, transparent: true, opacity: 0.8, side: THREE.DoubleSide }));
+orb.add(halo);
+
+const tag = makePanel(0.7, 0.16, 512);   // label floats above the orb and always faces the player
+tag.userData.draw((g, w, h) => {
+  roundRect(g, 4, 4, w - 8, h - 8, 30, 'rgba(12,18,32,.85)', '#c9d3df');
+  g.fillStyle = '#eef2f7'; g.font = 'bold 46px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('Silver clue: grab it', w / 2, h / 2);
+});
+world.add(tag);
+
+const quiz = new THREE.Group();
+quiz.position.set(0, 1.45, 4.1);
+quiz.scale.setScalar(1.5);                // big enough to read comfortably in VR and on a laptop
+quiz.visible = false;
+world.add(quiz);
+const board = makePanel(1.3, 0.4);
+board.position.y = 0.48;
+quiz.add(board);
+
+// 4x4 Sudoku lock box: 0 = blank for the player to fill.
+const SOLUTION = [1,2,3,4, 3,4,1,2, 2,1,4,3, 4,3,2,1];
+const PUZZLE   = [1,0,0,4, 0,4,1,0, 2,0,0,3, 0,3,2,0];
+const grid = PUZZLE.slice();
+const CELL = 0.15;
+const cells = grid.map((_, i) => {
+  const r = Math.floor(i / 4), c = i % 4;
+  const m = makePanel(CELL, CELL, 256);
+  m.position.set((c - 1.5) * 0.16 + (c < 2 ? -0.015 : 0.015), -0.02 - (r - 1.5) * 0.16 - (r < 2 ? 0.015 : -0.015), 0.01);
+  m.userData.index = i;
+  m.userData.given = PUZZLE[i] !== 0;
+  m.userData.paint = (hover = false) => m.userData.draw((g, w, h) => {
+    const bad = conflicts.has(i);
+    const fill = m.userData.given ? '#c9d3df' : hover ? '#ffb347' : bad ? '#5a1f22' : '#1d2a44';
+    roundRect(g, 6, 6, w - 12, h - 12, 28, fill, bad ? '#ff6b5a' : '#c9d3df');
+    if (grid[i]) {
+      g.fillStyle = m.userData.given ? '#0b1220' : hover ? '#1a1205' : bad ? '#ffb0a6' : '#eef2f7';
+      g.font = 'bold 150px system-ui'; g.textAlign = 'center'; g.textBaseline = 'middle';
+      g.fillText(String(grid[i]), w / 2, h / 2 + 8);
+    }
+  });
+  if (!m.userData.given) { m.userData.action = 'cell'; interactables.push(m); }
+  quiz.add(m);
+  return m;
+});
+
+let conflicts = new Set();
+function findConflicts() {
+  const bad = new Set();
+  const groups = [];
+  for (let k = 0; k < 4; k++) {
+    groups.push([0,1,2,3].map(j => k * 4 + j));                       // row
+    groups.push([0,1,2,3].map(j => j * 4 + k));                       // column
+    const br = Math.floor(k / 2) * 2, bc = (k % 2) * 2;               // 2x2 box
+    groups.push([0,1,2,3].map(j => (br + Math.floor(j / 2)) * 4 + bc + (j % 2)));
+  }
+  for (const gIdx of groups) {
+    for (const a of gIdx) for (const b of gIdx)
+      if (a !== b && grid[a] && grid[a] === grid[b]) { bad.add(a); bad.add(b); }
+  }
+  return bad;
+}
+const paintAll = () => cells.forEach(c => c.userData.paint(c === hovered));
+
+function drawBoard(title, body, color = '#c9d3df') {
+  board.userData.draw((g, w, h) => {
+    roundRect(g, 6, 6, w - 12, h - 12, 40, 'rgba(12,18,32,.92)', color);
+    g.fillStyle = color; g.font = 'bold 58px system-ui'; g.textAlign = 'left'; g.textBaseline = 'top';
+    g.fillText(title, 56, 44);
+    g.fillStyle = '#eef2f7'; g.font = '36px system-ui';
+    wrapText(g, body, 56, 118, w - 112, 46);
+  });
+}
+
+let clueState = 'hunt';
+function activate(obj) {
+  if (!obj) return;
+  if (obj.userData.action === 'orb' && clueState === 'hunt') {
+    clueState = 'quiz'; orb.visible = false; quiz.visible = true;
+    drawBoard('Silver lock box',
+      'The Fox locked his feather in a puzzle box. Fill every row, column and 2×2 box with 1, 2, 3 and 4. Tap a square to change its number.');
+    paintAll();
+    setStatus('Crack the 4×4 lock box.');
+  } else if (obj.userData.action === 'cell' && clueState === 'quiz') {
+    const i = obj.userData.index;
+    grid[i] = (grid[i] + 1) % 5;                 // blank → 1 → 2 → 3 → 4 → blank
+    conflicts = findConflicts();
+    paintAll();
+    const full = grid.every(v => v);
+    if (full && grid.every((v, k) => v === SOLUTION[k])) {
+      clueState = 'done';
+      cells.forEach(c => { c.userData.action = null; });
+      drawBoard('Lock box open ✓',
+        'Inside: a silver feather with dirt from an old research field on it. Next stop: the Morrow Plots.', '#7ee08a');
+      setStatus('Clue 1 secured. Next: Morrow Plots.');
+    } else if (full) {
+      drawBoard('So close, agent', 'Every square is filled, but red squares repeat a number. Fix those and the box opens.', '#ff8a7a');
+    } else if (conflicts.size) {
+      drawBoard('Careful…', 'Red squares share a number with their row, column or 2×2 box. Each one gets 1, 2, 3 and 4 only once.', '#ff8a7a');
+    } else {
+      drawBoard('Silver lock box', 'Fill every row, column and 2×2 box with 1, 2, 3 and 4. Tap a square to change its number.');
+    }
+  }
+}
+
+// ---------- Teleport marker ----------
+const marker = new THREE.Mesh(new THREE.RingGeometry(0.22, 0.3, 40).rotateX(-Math.PI / 2),
+  new THREE.MeshBasicMaterial({ color: 0x7ee08a, transparent: true, opacity: 0.9 }));
+marker.visible = false;
+scene.add(marker);
+
+// ---------- 3D Tiles (real Earth) ----------
+let tiles = null;
+let floor = null;   // whatever the player stands on: real tiles, or the practice plaza
+const draco = new DRACOLoader().setDecoderPath('https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/libs/draco/gltf/');
+
+let tilesStartedAt = 0, tilesWarned = false;
+function startTiles(token) {
+  tilesStartedAt = performance.now();
+  tiles = new TilesRenderer();
+  tiles.registerPlugin(new CesiumIonAuthPlugin({ apiToken: token, assetId: ION_ASSET, autoRefreshToken: true }));
+  tiles.registerPlugin(new GLTFExtensionsPlugin({ dracoLoader: draco }));
+  tiles.registerPlugin(new TileCompressionPlugin());
+  tiles.registerPlugin(new TilesFadePlugin());
+  tiles.registerPlugin(new ReorientationPlugin({ lat: START.lat * DEG, lon: START.lon * DEG, height: START.height, up: '+y', recenter: true }));
+  tiles.errorTarget = 8;
+  tiles.setCamera(camera);
+  tiles.setResolutionFromRenderer(camera, renderer);
+  tiles.addEventListener('load-error', e => {
+    console.warn('Tile load error', e);
+    setStatus('Could not load tiles. Check your ion token and that the Google 3D Tiles asset is in your account.');
+  });
+  scene.add(tiles.group);
+  floor = tiles.group;
+}
+
+// Practice plaza: flat stand-in world so puzzles can be tested without a map token.
+function startPractice() {
+  const g = new THREE.Group();
+  const grass = new THREE.Mesh(new THREE.PlaneGeometry(400, 400).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0x6f8f5a, roughness: 1 }));
+  const plaza = new THREE.Mesh(new THREE.CircleGeometry(9, 48).rotateX(-Math.PI / 2),
+    new THREE.MeshStandardMaterial({ color: 0xb9b2a5, roughness: 0.9 }));
+  plaza.position.y = 0.01;
+  const pedestal = new THREE.Mesh(new THREE.BoxGeometry(2.4, 1.6, 2.4),
+    new THREE.MeshStandardMaterial({ color: 0x8c8a86 }));
+  pedestal.position.y = 0.8;
+  const bronze = new THREE.MeshStandardMaterial({ color: 0x5b6b4f, metalness: 0.6, roughness: 0.5 });
+  const figure = new THREE.Mesh(new THREE.CylinderGeometry(0.55, 0.8, 2.6, 16), bronze);
+  figure.position.y = 2.9;
+  const head = new THREE.Mesh(new THREE.SphereGeometry(0.35, 16, 12), bronze);
+  head.position.y = 4.45;
+  g.add(grass, plaza, pedestal, figure, head);
+  for (let i = 0; i < 10; i++) {           // a ring of simple trees
+    const a = i / 10 * Math.PI * 2, r = 16 + (i % 3) * 3;
+    const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.3, 2.5, 8), new THREE.MeshStandardMaterial({ color: 0x6b4a2f }));
+    const crown = new THREE.Mesh(new THREE.SphereGeometry(1.8, 12, 10), new THREE.MeshStandardMaterial({ color: 0x3f6b36 }));
+    trunk.position.set(Math.cos(a) * r, 1.25, Math.sin(a) * r);
+    crown.position.set(Math.cos(a) * r, 3.6, Math.sin(a) * r);
+    g.add(trunk, crown);
+  }
+  scene.add(g);
+  floor = g;
+  creditsEl.textContent = 'Practice mode: stand-in plaza, no real map';
+  creditsEl.hidden = false;
+}
+
+// ---------- Ground finding ----------
+const downRay = new THREE.Raycaster();
+const DOWN = new THREE.Vector3(0, -1, 0);
+function groundAt(x, z, fromY) {
+  if (!floor) return null;
+  downRay.set(new THREE.Vector3(x, fromY, z), DOWN);
+  downRay.far = fromY + 600;
+  const hits = downRay.intersectObject(floor, true);
+  return hits.length ? hits[0].point.y : null;
+}
+
+let groundReady = false, settleUntil = 0, movedSinceSpawn = false, lastProbe = 0;
+function probeGround(now) {
+  if (now - lastProbe < 120) return;
+  lastProbe = now;
+  if (!groundReady || now < settleUntil) {
+    const g = groundAt(SPAWN.x, SPAWN.z, 400);
+    if (g !== null) {
+      if (!groundReady) { groundReady = true; settleUntil = now + 15000; setStatus('Find the silver clue near the Alma Mater.'); }
+      world.position.y = g;
+      if (!movedSinceSpawn) rig.position.y = g;
+    }
+    if (!groundReady) return;
+  }
+  if (movedSinceSpawn) {
+    const head = headPos();
+    const g = groundAt(head.x, head.z, rig.position.y + 1.2);
+    if (g !== null) rig.position.y += (g - rig.position.y) * 0.5;
+  }
+}
+
+// ---------- Helpers ----------
+const tmpV = new THREE.Vector3(), tmpM = new THREE.Matrix4();
+const viewCam = () => renderer.xr.isPresenting ? renderer.xr.getCamera() : camera;
+const headPos = () => viewCam().getWorldPosition(new THREE.Vector3());
+function rayFromController(c, ray) {
+  tmpM.identity().extractRotation(c.matrixWorld);
+  ray.ray.origin.setFromMatrixPosition(c.matrixWorld);
+  ray.ray.direction.set(0, 0, -1).applyMatrix4(tmpM);
+}
+function hitInteractable(ray) {
+  const live = interactables.filter(o => o.visible && o.parent && o.parent.visible !== false);
+  const h = ray.intersectObjects(live, false);
+  return h.length ? h[0].object : null;
+}
+function hitFloor(ray, far = 60) {
+  if (!floor) return null;
+  ray.far = far;
+  const h = ray.intersectObject(floor, true);
+  ray.far = Infinity;
+  if (!h.length || !h[0].face) return null;
+  const n = h[0].face.normal.clone().transformDirection(h[0].object.matrixWorld);
+  return { point: h[0].point, ok: n.y > 0.7 };
+}
+function teleportTo(p) {
+  const head = headPos();
+  rig.position.x += p.x - head.x;
+  rig.position.z += p.z - head.z;
+  rig.position.y = p.y;
+  movedSinceSpawn = true;
+}
+let hovered = null;
+function setHover(obj) {
+  if (hovered === obj) return;
+  if (hovered?.userData.paint) hovered.userData.paint(false);
+  hovered = obj;
+  if (hovered?.userData.paint) hovered.userData.paint(true);
+}
+
+// ---------- VR controllers ----------
+const controllers = [];
+const modelFactory = new XRControllerModelFactory();
+const laserGeo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3(0, 0, -1)]);
+for (let i = 0; i < 2; i++) {
+  const c = renderer.xr.getController(i);
+  const laser = new THREE.Line(laserGeo, new THREE.LineBasicMaterial({ color: 0xffb347 }));
+  laser.scale.z = 5; c.add(laser);
+  c.userData = { laser, ray: new THREE.Raycaster(), aiming: false, target: null, input: null };
+  c.addEventListener('connected', e => { c.userData.input = e.data; });
+  c.addEventListener('disconnected', () => { c.userData.input = null; });
+  c.addEventListener('selectstart', () => {
+    rayFromController(c, c.userData.ray);
+    const obj = hitInteractable(c.userData.ray);
+    if (obj) activate(obj); else c.userData.aiming = true;
+  });
+  c.addEventListener('selectend', () => {
+    if (c.userData.aiming && c.userData.target?.ok) teleportTo(c.userData.target.point);
+    c.userData.aiming = false; c.userData.target = null; marker.visible = false;
+  });
+  rig.add(c); controllers.push(c);
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(modelFactory.createControllerModel(grip));
+  rig.add(grip);
+}
+
+let snapReady = true;
+function updateVR(dt) {
+  let anyHover = null;
+  for (const c of controllers) {
+    const d = c.userData;
+    rayFromController(c, d.ray);
+    const obj = hitInteractable(d.ray);
+    if (obj) anyHover = obj;
+    if (d.aiming) {
+      d.target = hitFloor(d.ray);
+      if (d.target) {
+        marker.position.copy(d.target.point).y += 0.02;
+        marker.material.color.set(d.target.ok ? 0x7ee08a : 0xff6b5a);
+        marker.visible = true;
+        d.laser.scale.z = d.ray.ray.origin.distanceTo(d.target.point);
+      } else { marker.visible = false; d.laser.scale.z = 30; }
+    } else d.laser.scale.z = 5;
+
+    const gp = d.input?.gamepad;
+    if (!gp || gp.axes.length < 4) continue;
+    const ax = gp.axes[2], ay = gp.axes[3];
+    if (d.input.handedness === 'left' && Math.hypot(ax, ay) > 0.15) {
+      const fwd = viewCam().getWorldDirection(tmpV); fwd.y = 0; fwd.normalize();
+      const right = new THREE.Vector3().crossVectors(fwd, THREE.Object3D.DEFAULT_UP);
+      rig.position.addScaledVector(fwd, -ay * 2.5 * dt).addScaledVector(right, ax * 2.5 * dt);
+      movedSinceSpawn = true;
+    }
+    if (d.input.handedness === 'right') {
+      if (snapReady && Math.abs(ax) > 0.7) { snapTurn(-Math.sign(ax) * 30 * DEG); snapReady = false; }
+      if (Math.abs(ax) < 0.3) snapReady = true;
+    }
+  }
+  setHover(anyHover);
+}
+function snapTurn(a) {
+  const h = headPos();
+  const off = rig.position.clone().sub(h).applyAxisAngle(THREE.Object3D.DEFAULT_UP, a);
+  rig.position.copy(h).add(off);
+  rig.rotateY(a);
+}
+
+let xrCamPending = false;
+renderer.xr.addEventListener('sessionstart', () => { xrCamPending = true; });
+renderer.xr.addEventListener('sessionend', () => {
+  if (!tiles) return;
+  tiles.deleteCamera(renderer.xr.getCamera());
+  tiles.setCamera(camera);
+  tiles.setResolutionFromRenderer(camera, renderer);
+  tiles.errorTarget = 8;
+});
+function attachXRCamera() {
+  const xc = renderer.xr.getCamera();
+  const layer = renderer.xr.getSession()?.renderState.baseLayer;
+  tiles.deleteCamera(camera);
+  tiles.setCamera(xc);
+  tiles.setResolution(xc, layer ? layer.framebufferWidth / 2 : 1832, layer ? layer.framebufferHeight : 1920);
+  tiles.errorTarget = 16; // lighter detail so the Quest holds its frame rate
+  xrCamPending = false;
+}
+
+// ---------- Desktop / Chromebook controls ----------
+const keys = new Set();
+addEventListener('keydown', e => keys.add(e.code));
+addEventListener('keyup', e => keys.delete(e.code));
+let drag = null;
+const el = renderer.domElement;
+el.addEventListener('pointerdown', e => { drag = { x: e.clientX, y: e.clientY, moved: 0 }; el.setPointerCapture(e.pointerId); });
+el.addEventListener('pointermove', e => {
+  if (!drag) return;
+  const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+  drag.moved += Math.abs(dx) + Math.abs(dy); drag.x = e.clientX; drag.y = e.clientY;
+  camera.rotation.y -= dx * 0.004;
+  camera.rotation.x = THREE.MathUtils.clamp(camera.rotation.x - dy * 0.004, -1.4, 1.4);
+});
+const mouseRay = new THREE.Raycaster();
+el.addEventListener('pointerup', e => {
+  const wasClick = drag && drag.moved < 6; drag = null;
+  if (!wasClick || renderer.xr.isPresenting) return;
+  mouseRay.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  const obj = hitInteractable(mouseRay);
+  if (obj) { activate(obj); return; }
+  const f = hitFloor(mouseRay, 120);
+  if (f?.ok) teleportTo(f.point);
+});
+el.addEventListener('pointermove', e => {
+  if (renderer.xr.isPresenting || drag) return;
+  mouseRay.setFromCamera(new THREE.Vector2(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1), camera);
+  setHover(hitInteractable(mouseRay));
+});
+function updateDesktop(dt) {
+  const f = (keys.has('KeyW') || keys.has('ArrowUp') ? 1 : 0) - (keys.has('KeyS') || keys.has('ArrowDown') ? 1 : 0);
+  const s = (keys.has('KeyD') || keys.has('ArrowRight') ? 1 : 0) - (keys.has('KeyA') || keys.has('ArrowLeft') ? 1 : 0);
+  if (!f && !s) return;
+  const speed = keys.has('ShiftLeft') ? 8 : 3;
+  const yaw = camera.rotation.y;
+  rig.position.x += (-Math.sin(yaw) * f + Math.cos(yaw) * s) * speed * dt;
+  rig.position.z += (-Math.cos(yaw) * f - Math.sin(yaw) * s) * speed * dt;
+  movedSinceSpawn = true;
+}
+
+// ---------- Credits (required for Google tiles) ----------
+const creditsEl = $('credits');
+let lastCredits = 0;
+function updateCredits(now) {
+  if (!tiles || now - lastCredits < 2000) return;
+  lastCredits = now;
+  try {
+    const list = tiles.getAttributions ? tiles.getAttributions() : [];
+    const text = list.map(a => a.type === 'html'
+      ? new DOMParser().parseFromString(a.value, 'text/html').body.textContent
+      : String(a.value)).filter(Boolean).join(' · ');
+    creditsEl.textContent = text || 'Google · Cesium ion';
+    creditsEl.hidden = false;
+  } catch { creditsEl.textContent = 'Google · Cesium ion'; creditsEl.hidden = false; }
+}
+
+// ---------- Main loop ----------
+const clock = new THREE.Clock();
+renderer.setAnimationLoop(() => {
+  const dt = Math.min(clock.getDelta(), 0.1);
+  const now = performance.now();
+  if (renderer.xr.isPresenting) updateVR(dt); else updateDesktop(dt);
+  orb.rotation.y += dt * 0.8;
+  orb.position.y = 1.3 + Math.sin(now / 600) * 0.06;
+  const eye = headPos();
+  halo.lookAt(eye);
+  tag.visible = orb.visible;
+  tag.position.set(orb.position.x, orb.position.y + 0.36, orb.position.z);
+  tag.lookAt(eye.x, tag.getWorldPosition(tmpV).y, eye.z);   // stay upright, turn to face you
+  if (tiles && !groundReady && now - tilesStartedAt > 20000 && !tilesWarned) {
+    tilesWarned = true;
+    setStatus('Still no city after 20 s. Check your ion token, or reload and use Practice mode.');
+  }
+  if (tiles) {
+    if (xrCamPending && renderer.xr.isPresenting) attachXRCamera();
+    camera.updateMatrixWorld();
+    tiles.update();
+    updateCredits(now);
+  }
+  if (floor) probeGround(now);
+  renderer.render(scene, camera);
+});
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight; camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+  if (tiles && !renderer.xr.isPresenting) tiles.setResolutionFromRenderer(camera, renderer);
+});
+
+// ---------- Start ----------
+drawBoard('Agent check-in', '');
+const saved = store.get('silverTrail.ionToken');
+if (saved) $('token').value = saved;
+$('gateForm').addEventListener('submit', e => {
+  e.preventDefault();
+  const token = $('token').value.trim();
+  if (!token) return;
+  store.set('silverTrail.ionToken', token);
+  $('gate').hidden = true; $('hud').hidden = false;
+  startTiles(token);
+  document.body.appendChild(VRButton.createButton(renderer));
+});
+$('practice').addEventListener('click', () => {
+  $('gate').hidden = true; $('hud').hidden = false;
+  startPractice();
+  document.body.appendChild(VRButton.createButton(renderer));
+});
+</script>
+</body>
